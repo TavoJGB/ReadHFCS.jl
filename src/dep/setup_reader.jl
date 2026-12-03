@@ -284,7 +284,7 @@ hfcs = read_hfcs(datadir, identifier_ranges; process_incomes=true)
 function read_hfcs(
     datadir::String,
     identifier_ranges;
-    process_incomes::Bool    = false,
+    process_incomes::Bool    = true,
     varlists_dir::String     = joinpath(BASE_FOLDER, "var_lists"),
     varlist_filename::String = "hfcs_vars.csv",
     kwargs...
