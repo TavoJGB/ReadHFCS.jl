@@ -5,8 +5,8 @@ varname,varkey,type,level,parsetype
 # ---------------------------------------------------------------------------- #
 hid,id,,household,
 hhid,sa0010,,household,
-pais,sa0100,,household,
-año,sa0200,,household,
+country,sa0100,,household,
+year,sa0200,,household,
 sa0110,sa0110,,household,
 hhwg,hw0010,,household,Float64
 

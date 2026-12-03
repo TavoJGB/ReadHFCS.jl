@@ -17,6 +17,7 @@ filefinder(dir::String; year::Int, imputation::Int, kwargs...) = [
 function get_select_fn(vars)
     type_col            = "type" in names(vars) ? coalesce.(string.(vars.type), "") : fill("", nrow(vars))
     explicit_keys       = Set(vars[map(t -> t ∉ ("prefix", "stack", "stack_lettered"), type_col), :varkey])
+    union!(explicit_keys, HFCS_ESSENTIAL_VARKEYS)   # always load essential columns
     prefix_keys         = collect(vars.varkey[type_col .== "prefix"])
     stack_keys          = collect(vars.varkey[type_col .== "stack"])
     stack_lettered_keys = collect(vars.varkey[type_col .== "stack_lettered"])

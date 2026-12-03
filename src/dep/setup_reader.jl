@@ -48,11 +48,16 @@ end
 Split the flat merged DataFrame into one DataFrame per data level declared in the
 `level` column of *vars*, and return them as a NamedTuple keyed by level name.
 
+The columns in `HFCS_ESSENTIAL_VARKEYS` (`id`, `sa0010`, `sa0200`, `sa0110`,
+`hw0010`) are always present in every output DataFrame. If the user has mapped
+them to different names in *vars* those names are used; otherwise the HFCS key is
+kept.
+
 Supported `type` values in *vars*:
-- (blank)   : exact column match
-- `"prefix"`: any column whose name starts with `varkey` (household level only)
-- `"stack"` : columns `{varkey}1`, `{varkey}2`, … are pivoted into long format;
-              the resulting DataFrame is keyed `:transfer` by default.
+- (blank)        : exact column match
+- `"prefix"`     : any column whose name starts with `varkey`
+- `"stack"`      : columns `{varkey}1`, `{varkey}2`, … pivoted to long format
+- `"stack_lettered"`: columns `{varkey}{digit}{letter}` pivoted to long format
 
 The optional `parsetype` column in *vars* drives type conversions (via `tryparse`,
 so HFCS non-numeric codes such as "A" become `missing` rather than raising).
@@ -62,7 +67,7 @@ When `process_incomes=true` and all required income columns are present in the
 """
 function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false)
 
-    ids = [:year, :imputation, :hid]
+    ids = [:year, :imputation, :hid, :country]
 
     # ── Normalise optional columns ────────────────────────────────────────────
     vars = copy(vars)
@@ -85,9 +90,45 @@ function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false
     # ── Rename explicit (non-stack, non-prefix) columns ──────────────────────
     df = copy(df)
     explicit_vars = other_vars[other_type .!= "prefix", :]
-    rename!(df, Dict(Symbol(r.varkey) => Symbol(r.varname)
-                     for r in eachrow(explicit_vars) if r.varkey != r.varname))
+
+    # Rename source → target, but if target already exists (e.g. :year added as
+    # an identifier by read_database), just drop the redundant source column.
+    existing_cols  = Set(propertynames(df))
+    rename_dict    = Dict{Symbol, Symbol}()
+    redundant_srcs = Symbol[]
+    for r in eachrow(explicit_vars)
+        r.varkey == r.varname && continue
+        src, tgt = Symbol(r.varkey), Symbol(r.varname)
+        if tgt ∈ existing_cols
+            src ∈ existing_cols && push!(redundant_srcs, src)
+        else
+            rename_dict[src] = tgt
+        end
+    end
+    rename!(df, rename_dict)
+    isempty(redundant_srcs) || select!(df, Not(redundant_srcs))
+
     _parse_columns!(df, explicit_vars)
+
+    # Determine output names of essential HFCS columns (may have been user-renamed).
+    # `ids_full` extends `ids` with these so they appear in every output DataFrame.
+    essential_names = Symbol[]
+    for vk in HFCS_ESSENTIAL_VARKEYS
+        src = Symbol(vk)
+        if haskey(rename_dict, src)
+            push!(essential_names, rename_dict[src])
+        elseif src ∈ redundant_srcs
+            # Dropped because target already existed — find the surviving name
+            for r in eachrow(explicit_vars)
+                Symbol(r.varkey) == src || continue
+                push!(essential_names, Symbol(r.varname))
+                break
+            end
+        elseif src ∈ propertynames(df)
+            push!(essential_names, src)
+        end
+    end
+    ids_full = unique([ids; filter(col -> col ∈ propertynames(df), essential_names)])
 
     # ── Build one DataFrame per non-transfer level ───────────────────────────
     result = Dict{String, DataFrame}()
@@ -99,14 +140,14 @@ function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false
         lvl_pref  = lvl_rows[lvl_type .== "prefix",  :]
 
         pref_cols = filter(col -> any(startswith(col, p) for p in lvl_pref.varkey), names(df))
-        keep      = unique([string.(ids); string.(lvl_expl.varname); pref_cols])
+        keep      = unique([string.(ids_full); string.(lvl_expl.varname); pref_cols])
         keep      = filter(col -> col in names(df), keep)
         result[lvl] = select(df, keep)
     end
 
     # ── Build transfer DataFrame — digit-suffix stack ─────────────────────────
     if nrow(stack_vars) > 0
-        df_tr = select(df, string.(ids))
+        df_tr = select(df, string.(ids_full))
 
         for r in eachrow(stack_vars)
             stem = r.varkey
@@ -123,7 +164,7 @@ function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false
         # pivot_longer with pivot_sep="" matches ^{stem}\d+$ and extracts the
         # trailing digit(s) as the transfer index (works for indices 1–9).
         pivot_dict = Dict(r.varkey => r.varkey for r in eachrow(stack_vars))
-        df_tr = DataReader.pivot_longer(df_tr, ids, pivot_dict;
+        df_tr = DataReader.pivot_longer(df_tr, ids_full, pivot_dict;
                                         pivot_key=:transfer_num, pivot_sep="")
 
         # Rename stems to their output names and apply parsetype conversions
@@ -162,7 +203,7 @@ function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false
             # One sub-DataFrame per transfer number; stack them into long format
             dfs_per_num = DataFrame[]
             for num in nums
-                sub = select(df, string.(ids))
+                sub = select(df, string.(ids_full))
                 sub[!, :transfer_num] = fill(parse(Int, num), nrow(sub))
                 for ltr in letters
                     src     = stem * num * string(ltr)
@@ -177,7 +218,7 @@ function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false
             df_form = vcat(dfs_per_num...)
 
             if haskey(result, "transfer")
-                leftjoin!(result["transfer"], df_form; on=[string.(ids); ["transfer_num"]])
+                leftjoin!(result["transfer"], df_form; on=[string.(ids_full); ["transfer_num"]])
             else
                 result["transfer"] = df_form
             end
@@ -187,7 +228,7 @@ function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false
     # ── Drop all-missing transfer rows, then sort ─────────────────────────────
     if haskey(result, "transfer")
         df_tr   = result["transfer"]
-        payload = Symbol.(setdiff(names(df_tr), [string.(ids); ["transfer_num"]]))
+        payload = Symbol.(setdiff(names(df_tr), [string.(ids_full); ["transfer_num"]]))
         isempty(payload) || filter!(
             row -> any(!ismissing(row[c]) for c in payload),
             df_tr
