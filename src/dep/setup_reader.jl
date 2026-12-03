@@ -1,83 +1,265 @@
-function postprocess(df::DataFrame, vars::DataFrame; nt::Int=5)
+# ── Type conversion helpers ───────────────────────────────────────────────────
 
-    ids = [:year, :imputation, :hid]
+# Resolve a parsetype string (e.g. "Float64") to the corresponding Base type.
+function _resolve_parsetype(parsetype::AbstractString)
+    sym = Symbol(parsetype)
+    isdefined(Base, sym) || throw(ArgumentError("Unsupported parsetype '$parsetype'."))
+    T = getfield(Base, sym)
+    T isa DataType || throw(ArgumentError("parsetype '$parsetype' must be a Base data type."))
+    return T
+end
 
-    # Rename explicit variables (varkey → varname)
-    explicit_vars = vars[coalesce.(vars.type, "") .!= "prefix", :]
-    rename_dict   = Dict(Symbol(row.varkey) => Symbol(row.varname)
-                         for row in eachrow(explicit_vars) if row.varkey != row.varname)
-    rename!(df, rename_dict)
+# Convert a value to type T using tryparse so non-numeric HFCS codes (e.g. "A")
+# become missing rather than raising an error.
+_to_type(x, ::Type{T}) where {T <: Number} =
+    ismissing(x) ? missing :
+    x isa T      ? x       :
+    x isa Number ? T(x)    :
+    something(tryparse(T, strip(string(x))), missing)
+_to_type(x, ::Type{String}) = ismissing(x) ? missing : string(x)
 
-    # Collect prefix-matched column names (kept with their original names)
-    prefix_keys = collect(vars[coalesce.(vars.type, "") .== "prefix", :varkey])
-    prefix_cols = filter(col -> any(startswith(col, p) for p in prefix_keys), names(df))
-
-    # Keep only requested columns (ids + explicit varnames + prefix-matched)
-    keep_cols = unique([string.(ids); string.(explicit_vars.varname); prefix_cols])
-    keep_cols = filter(col -> col in names(df), keep_cols)
-    select!(df, keep_cols)
-
-    # Type conversions — non-numeric HFCS codes (e.g. "A" = not applicable) become missing
-    _to_float(x) = ismissing(x) ? missing :
-                   x isa Number ? Float64(x) :
-                   something(tryparse(Float64, strip(string(x))), missing)
-    df[!, :wlth]  = _to_float.(df.wlth)
-    df[!, :di2000] = _to_float.(df.di2000)
-
-    # Additional variables
-    year_int = df.year[1]
-    _b(x) = coalesce(x, false)   # treat missing as false in boolean conditions
-    _v(x) = Float64(coalesce(x, 0))  # treat missing as 0 in value accumulation
-
-    # Age by 10-year bins
-    df[!, :edad10] = passmissing(x -> Int(10 * floor((x - 5) / 10) + 5)).(df.edad)
-
-    # Labor income, capital income, total income (NA treated as 0, as in R's rowSums)
-    df[!, :incL] = @. coalesce(df.di1100, 0) + coalesce(df.di1200, 0)
-    df[!, :incK] = @. coalesce(df.hg0310, 0) + coalesce(df.hg0410, 0) + coalesce(df.hg0510, 0)
-    df[!, :incT] = @. df.incL + df.incK + coalesce(df.pens, 0)
-
-    # Bequests: value if transfer was (1) a bequest, (2) from parents, (3) in last nt years
-    df[!, :her1] = @. ifelse(_b(df.hh0501==2) & _b(df.hh0601==3) & _b(df.hh0201 > year_int-nt), _v(df.hh0401), 0.0)
-    df[!, :her2] = @. ifelse(_b(df.hh0502==2) & _b(df.hh0602==3) & _b(df.hh0202 > year_int-nt), _v(df.hh0402), 0.0)
-    df[!, :her3] = @. ifelse(_b(df.hh0503==2) & _b(df.hh0603==3) & _b(df.hh0203 > year_int-nt), _v(df.hh0403), 0.0)
-    df[!, :herT] = @. df.her1 + df.her2 + df.her3
-
-    # Gifts: value if transfer was (1) a gift, (2) from parents, (3) in last nt years
-    df[!, :don1] = @. ifelse(_b(df.hh0501==1) & _b(df.hh0601==3) & _b(df.hh0201 > year_int-nt), _v(df.hh0401), 0.0)
-    df[!, :don2] = @. ifelse(_b(df.hh0502==1) & _b(df.hh0602==3) & _b(df.hh0202 > year_int-nt), _v(df.hh0402), 0.0)
-    df[!, :don3] = @. ifelse(_b(df.hh0503==1) & _b(df.hh0603==3) & _b(df.hh0203 > year_int-nt), _v(df.hh0403), 0.0)
-    df[!, :donT] = @. df.don1 + df.don2 + df.don3
-
-    # Remove Missing type from columns that contain no missing values
-    for col in names(df)
-        if !any(ismissing, df[!, col])
-            df[!, col] = disallowmissing(df[!, col])
-        end
+# Apply parsetype conversions declared in the vars table to the matching columns of df.
+function _parse_columns!(df::DataFrame, vars::DataFrame)
+    :parsetype in propertynames(vars) || return
+    for row in eachrow(vars)
+        ismissing(row.parsetype) && continue
+        pt = strip(String(row.parsetype))
+        isempty(pt) && continue
+        col = Symbol(row.varname)
+        col in propertynames(df) || continue
+        T = _resolve_parsetype(pt)
+        df[!, col] = _to_type.(df[!, col], T)
     end
+end
 
-    sort!(df, ids)
-    return df
+# Drop the Missing union from columns that contain no missing values.
+function _disallow_missing_where_possible!(df::DataFrame)
+    for col in names(df)
+        any(ismissing, df[!, col]) || (df[!, col] = disallowmissing(df[!, col]))
+    end
 end
 
 
+# ── Postprocessing ────────────────────────────────────────────────────────────
+
+"""
+    postprocess(df, vars; process_incomes=false) -> NamedTuple of DataFrames
+
+Split the flat merged DataFrame into one DataFrame per data level declared in the
+`level` column of *vars*, and return them as a NamedTuple keyed by level name.
+
+Supported `type` values in *vars*:
+- (blank)   : exact column match
+- `"prefix"`: any column whose name starts with `varkey` (household level only)
+- `"stack"` : columns `{varkey}1`, `{varkey}2`, … are pivoted into long format;
+              the resulting DataFrame is keyed `:transfer` by default.
+
+The optional `parsetype` column in *vars* drives type conversions (via `tryparse`,
+so HFCS non-numeric codes such as "A" become `missing` rather than raising).
+
+When `process_incomes=true` and all required income columns are present in the
+`:household` DataFrame, `incL`, `incK`, and `incT` aggregates are added.
+"""
+function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false)
+
+    ids = [:year, :imputation, :hid]
+
+    # ── Normalise optional columns ────────────────────────────────────────────
+    vars = copy(vars)
+    if !("level" in names(vars))
+        vars[!, :level] = fill("household", nrow(vars))
+    else
+        vars[!, :level] = coalesce.(string.(vars.level), "household")
+    end
+    "parsetype" in names(vars) || (vars[!, :parsetype] = fill(missing, nrow(vars)))
+
+    type_col = "type" in names(vars) ? coalesce.(string.(vars.type), "") : fill("", nrow(vars))
+
+    stack_mask    = type_col .== "stack"
+    lettered_mask = type_col .== "stack_lettered"
+    other_vars    = vars[.!(stack_mask .| lettered_mask), :]
+    other_type    = type_col[.!(stack_mask .| lettered_mask)]
+    stack_vars    = vars[stack_mask, :]
+    lettered_vars = vars[lettered_mask, :]
+
+    # ── Rename explicit (non-stack, non-prefix) columns ──────────────────────
+    df = copy(df)
+    explicit_vars = other_vars[other_type .!= "prefix", :]
+    rename!(df, Dict(Symbol(r.varkey) => Symbol(r.varname)
+                     for r in eachrow(explicit_vars) if r.varkey != r.varname))
+    _parse_columns!(df, explicit_vars)
+
+    # ── Build one DataFrame per non-transfer level ───────────────────────────
+    result = Dict{String, DataFrame}()
+
+    for lvl in unique(other_vars.level)
+        lvl_rows  = other_vars[other_vars.level .== lvl, :]
+        lvl_type  = other_type[other_vars.level .== lvl]
+        lvl_expl  = lvl_rows[lvl_type .!= "prefix", :]
+        lvl_pref  = lvl_rows[lvl_type .== "prefix",  :]
+
+        pref_cols = filter(col -> any(startswith(col, p) for p in lvl_pref.varkey), names(df))
+        keep      = unique([string.(ids); string.(lvl_expl.varname); pref_cols])
+        keep      = filter(col -> col in names(df), keep)
+        result[lvl] = select(df, keep)
+    end
+
+    # ── Build transfer DataFrame — digit-suffix stack ─────────────────────────
+    if nrow(stack_vars) > 0
+        df_tr = select(df, string.(ids))
+
+        for r in eachrow(stack_vars)
+            stem = r.varkey
+            # Collect {stem}{digits} columns (e.g. hh0501, hh0502, hh0503)
+            matched = sort(filter(col ->
+                startswith(col, stem) && !isempty(col[length(stem)+1:end]) &&
+                all(isdigit, col[length(stem)+1:end]),
+                names(df)))
+            for col in matched
+                df_tr[!, col] = df[!, col]
+            end
+        end
+
+        # pivot_longer with pivot_sep="" matches ^{stem}\d+$ and extracts the
+        # trailing digit(s) as the transfer index (works for indices 1–9).
+        pivot_dict = Dict(r.varkey => r.varkey for r in eachrow(stack_vars))
+        df_tr = DataReader.pivot_longer(df_tr, ids, pivot_dict;
+                                        pivot_key=:transfer_num, pivot_sep="")
+
+        # Rename stems to their output names and apply parsetype conversions
+        rename!(df_tr, Dict(Symbol(r.varkey) => Symbol(r.varname)
+                            for r in eachrow(stack_vars) if r.varkey != r.varname))
+        _parse_columns!(df_tr, stack_vars)
+        result["transfer"] = df_tr
+    end
+
+    # ── Build transfer DataFrame — digit+letter stack ──────────────────────────
+    # Handles columns like hh0301a-i where the digit is the transfer number and
+    # the trailing letter becomes a separate output column (form_a, form_b, …).
+    # If parallel columns for transfers 2 & 3 (hh0302x, hh0303x) are absent from
+    # the data those slots remain missing, which is correct.
+    if nrow(lettered_vars) > 0
+        for r in eachrow(lettered_vars)
+            stem    = r.varkey
+            outname = r.varname
+
+            # Find all {stem}{digits}{letter} columns in the loaded data
+            matched = sort(filter(col ->
+                startswith(col, stem) && !isempty(col[length(stem)+1:end]) &&
+                isletter(last(col)) && !isempty(col[length(stem)+1:end-1]) &&
+                all(isdigit, col[length(stem)+1:end-1]),
+                names(df)))
+            isempty(matched) && continue
+
+            form_type = Union{Missing, nonmissingtype(eltype(df[!, first(matched)]))}
+
+            get_num(col) = col[length(stem)+1 : end-1]   # digits between stem and letter
+            get_ltr(col) = last(col)                      # the trailing letter
+
+            nums    = sort(unique(get_num(c) for c in matched))
+            letters = sort(unique(get_ltr(c) for c in matched))
+
+            # One sub-DataFrame per transfer number; stack them into long format
+            dfs_per_num = DataFrame[]
+            for num in nums
+                sub = select(df, string.(ids))
+                sub[!, :transfer_num] = fill(parse(Int, num), nrow(sub))
+                for ltr in letters
+                    src     = stem * num * string(ltr)
+                    colname = Symbol(outname * "_" * string(ltr))
+                    sub[!, colname] = src in names(df) ?
+                        df[!, src] :
+                        Vector{form_type}(missing, nrow(sub))
+                end
+                push!(dfs_per_num, sub)
+            end
+
+            df_form = vcat(dfs_per_num...)
+
+            if haskey(result, "transfer")
+                leftjoin!(result["transfer"], df_form; on=[string.(ids); ["transfer_num"]])
+            else
+                result["transfer"] = df_form
+            end
+        end
+    end
+
+    # ── Drop all-missing transfer rows, then sort ─────────────────────────────
+    if haskey(result, "transfer")
+        df_tr   = result["transfer"]
+        payload = Symbol.(setdiff(names(df_tr), [string.(ids); ["transfer_num"]]))
+        isempty(payload) || filter!(
+            row -> any(!ismissing(row[c]) for c in payload),
+            df_tr
+        )
+        sort!(df_tr, [ids; [:transfer_num]])
+        result["transfer"] = df_tr
+    end
+
+    # ── Optional income aggregates ────────────────────────────────────────────
+    if process_incomes && haskey(result, "household")
+        df_hh = result["household"]
+        req   = [:di1100, :di1200, :hg0310, :hg0410, :hg0510, :pens]
+        if all(c -> c in Symbol.(names(df_hh)), req)
+            df_hh[!, :incL] = @. coalesce(df_hh.di1100, 0.0) + coalesce(df_hh.di1200, 0.0)
+            df_hh[!, :incK] = @. coalesce(df_hh.hg0310, 0.0) + coalesce(df_hh.hg0410, 0.0) + coalesce(df_hh.hg0510, 0.0)
+            df_hh[!, :incT] = @. df_hh.incL + df_hh.incK + coalesce(df_hh.pens, 0.0)
+        end
+    end
+
+    # ── Final cleanup ─────────────────────────────────────────────────────────
+    for (_, dfl) in result
+        _disallow_missing_where_possible!(dfl)
+        sort_ids = filter(c -> c in names(dfl), string.(ids))
+        sort!(dfl, sort_ids)
+    end
+
+    return NamedTuple(Symbol(k) => v for (k, v) in result)
+end
+
+
+# ── Public entry point ────────────────────────────────────────────────────────
+
+"""
+    read_hfcs(datadir, identifier_ranges; kwargs...) -> NamedTuple
+
+Load HFCS data and return a NamedTuple with one DataFrame per data level
+(`:household`, `:individual`, `:transfer`).
+
+# Keyword arguments
+- `process_incomes::Bool=false`: when `true`, add `incL`, `incK`, `incT` aggregates
+  to the household DataFrame (requires the relevant income columns to be in the var list).
+- `varlists_dir`: directory for the var-list CSV (default: `var_lists/` at repo root).
+- `varlist_filename`: CSV file name (default: `"hfcs_vars.csv"`).
+- Any further keyword arguments are forwarded to `CSV.read`.
+
+# Example
+```julia
+identifier_ranges = (:year => [2014, 2017, 2021], :imputation => 1:5)
+hfcs = read_hfcs(datadir, identifier_ranges; process_incomes=true)
+# hfcs.household, hfcs.individual, hfcs.transfer
+```
+"""
 function read_hfcs(
     datadir::String,
     identifier_ranges;
-    nt::Int=5,
-    varlists_dir::String=joinpath(BASE_FOLDER, "var_lists"),
-    varlist_filename::String="hfcs_vars.csv",
+    process_incomes::Bool    = false,
+    varlists_dir::String     = joinpath(BASE_FOLDER, "var_lists"),
+    varlist_filename::String = "hfcs_vars.csv",
     kwargs...
 )
-    # Normalize: scalars must be wrapped in a vector for read_database
     _wrap(v) = v isa AbstractVector ? v : [v]
     normalized = Tuple(p.first => _wrap(p.second) for p in identifier_ranges)
-    _post(df, vars) = postprocess(df, vars; nt)
-    return read_database(
+
+    # Load all year/imputation combinations into one flat DataFrame.
+    # Postprocessing (splitting into levels) is deferred to after the full load.
+    df = read_database(
         datadir, normalized, get_household_id_var;
         varlists_dir, varlist_filename,
-        filefinder, postprocess=_post,
-        makeunique=true, do_rename=false, get_select_fn,
+        filefinder, makeunique=true, do_rename=false, get_select_fn,
         kwargs...
     )
+
+    vars = CSV.read(joinpath(varlists_dir, varlist_filename), DataFrame; comment="#")
+    return postprocess(df, vars; process_incomes)
 end

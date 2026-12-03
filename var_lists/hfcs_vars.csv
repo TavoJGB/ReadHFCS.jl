@@ -1,130 +1,122 @@
-varname,varkey,type
+varname,varkey,type,level,parsetype
 
 # ---------------------------------------------------------------------------- #
 # Identification (present in all three files; only the h-file copy is kept)
 # ---------------------------------------------------------------------------- #
-hid,id,
-hhid,sa0010,
-pais,sa0100,
-año,sa0200,
-sa0110,sa0110,
-hhwg,hw0010,
+hid,id,,household,
+hhid,sa0010,,household,
+pais,sa0100,,household,
+año,sa0200,,household,
+sa0110,sa0110,,household,
+hhwg,hw0010,,household,Float64
 
 # ---------------------------------------------------------------------------- #
 # Main dwelling — basic (hb section, h file)
 # ---------------------------------------------------------------------------- #
-hb0600,hb0600,
-hb0700,hb0700,
-hb0800,hb0800,
-hb0900,hb0900,
-hb1000,hb1000,
+hb0600,hb0600,,household,
+hb0700,hb0700,,household,
+hb0800,hb0800,,household,
+hb0900,hb0900,,household,
+hb1000,hb1000,,household,
 
 # Main dwelling — mortgages and acquisition: hb1201a:hb1301 in the R code.
 # This is a positional range; prefix selection captures all hb12xx and hb13xx
 # columns from the h file. Verify against your data and add/remove as needed.
-hb12_range,hb12,prefix
-hb13_range,hb13,prefix
+hb12_range,hb12,prefix,household,
+hb13_range,hb13,prefix,household,
 
 # ---------------------------------------------------------------------------- #
 # Credit access
 # ---------------------------------------------------------------------------- #
-hc1300,hc1300,
-hc1310a,hc1310a,
-hc1310b,hc1310b,
-hc1320,hc1320,
-hc1400,hc1400,
+hc1300,hc1300,,household,
+hc1310a,hc1310a,,household,
+hc1310b,hc1310b,,household,
+hc1320,hc1320,,household,
+hc1400,hc1400,,household,
 
 # ---------------------------------------------------------------------------- #
 # Transfers and income from capital
 # ---------------------------------------------------------------------------- #
-hg0110,hg0110,
-hg0210,hg0210,
-hg0310,hg0310,
-hg0410,hg0410,
-hg0510,hg0510,
-hg0600,hg0600,
-hg0610,hg0610,
-hg0700,hg0700,
-hg0800,hg0800,
+hg0110,hg0110,,household,
+hg0210,hg0210,,household,
+hg0310,hg0310,,household,Float64
+hg0410,hg0410,,household,Float64
+hg0510,hg0510,,household,Float64
+hg0600,hg0600,,household,
+hg0610,hg0610,,household,
+hg0700,hg0700,,household,
+hg0800,hg0800,,household,
 
 # ---------------------------------------------------------------------------- #
-# Inheritances and gifts received (hh section)
+# Inheritances and gifts — household-level summary (hh section)
 # ---------------------------------------------------------------------------- #
-hh0110,hh0110,
-hh0201,hh0201,
-hh0202,hh0202,
-hh0203,hh0203,
-hh0301a,hh0301a,
-hh0301b,hh0301b,
-hh0301c,hh0301c,
-hh0301d,hh0301d,
-hh0301e,hh0301e,
-hh0301f,hh0301f,
-hh0301g,hh0301g,
-hh0301h,hh0301h,
-hh0301i,hh0301i,
-hh0401,hh0401,
-hh0402,hh0402,
-hh0403,hh0403,
-hh0501,hh0501,
-hh0502,hh0502,
-hh0503,hh0503,
-hh0601,hh0601,
-hh0602,hh0602,
-hh0603,hh0603,
+hh0110,hh0110,,household,
+
+# Per-transfer attributes — stacked from hh0x01 / hh0x02 / hh0x03.
+# Each row represents one attribute across all three transfer slots;
+# varkey is the stem (without the trailing transfer number).
+date,hh020,stack,transfer,Int64
+asset_type,hh030,stack_lettered,transfer,
+amount,hh040,stack,transfer,Float64
+tr_type,hh050,stack,transfer,
+donor,hh060,stack,transfer,
 
 # ---------------------------------------------------------------------------- #
 # Consumption / saving / borrowing (hi section)
 # ---------------------------------------------------------------------------- #
-hi0220,hi0220,
-hi0300,hi0300,
-hi0310,hi0310,
-hi0400a,hi0400a,
-hi0400b,hi0400b,
-hi0400c,hi0400c,
-hi0400d,hi0400d,
-hi0400e,hi0400e,
-hi0400f,hi0400f,
-hi0400g,hi0400g,
-hi0400h,hi0400h,
-hi0400i,hi0400i,
-hi0400j,hi0400j,
-hi0700a,hi0700a,
-hi0700b,hi0700b,
-hi0700c,hi0700c,
-hi0700d,hi0700d,
-hi0700e,hi0700e,
-hi0700f,hi0700f,
-hi0700g,hi0700g,
-hi0800,hi0800,
+hi0220,hi0220,,household,
+hi0300,hi0300,,household,
+hi0310,hi0310,,household,
+hi0400a,hi0400a,,household,
+hi0400b,hi0400b,,household,
+hi0400c,hi0400c,,household,
+hi0400d,hi0400d,,household,
+hi0400e,hi0400e,,household,
+hi0400f,hi0400f,,household,
+hi0400g,hi0400g,,household,
+hi0400h,hi0400h,,household,
+hi0400i,hi0400i,,household,
+hi0400j,hi0400j,,household,
+hi0700a,hi0700a,,household,
+hi0700b,hi0700b,,household,
+hi0700c,hi0700c,,household,
+hi0700d,hi0700d,,household,
+hi0700e,hi0700e,,household,
+hi0700f,hi0700f,,household,
+hi0700g,hi0700g,,household,
+hi0800,hi0800,,household,
 
 # ---------------------------------------------------------------------------- #
 # Non-core household variables (hn file)
 # ---------------------------------------------------------------------------- #
-hnh0500,hnh0500,
-hnh0600,hnh0600,
-hnh0700,hnh0700,
-hnh0800,hnh0800,
+hnh0500,hnh0500,,household,
+hnh0600,hnh0600,,household,
+hnh0700,hnh0700,,household,
+hnh0800,hnh0800,,household,
 
 # ---------------------------------------------------------------------------- #
-# Derived variables (d file)
+# Derived variables (d file) — household head characteristics → individual level
 # ---------------------------------------------------------------------------- #
-dhidh1,dhidh1,
-edad,dhageh1,
-edad5,dhageh1b,
-dheduh1,dheduh1,
-dhhtype,dhhtype,
-di1100,di1100,
-di1200,di1200,
-pens,di1510,
-di1600,di1600,
-di1610,di1610,
-di2000,di2000,
-expH,doinherit,
-cons,docogood,
-wlth,dn3001,
-dnnla,dnnla,
-home,da1110,
-otherre,da1120,
-vehicle,da1130,
-jewels,da1131,
+dhidh1,dhidh1,,individual,
+edad,dhageh1,,individual,
+edad5,dhageh1b,,individual,
+dheduh1,dheduh1,,individual,
+
+# ---------------------------------------------------------------------------- #
+# Derived variables (d file) — household level
+# ---------------------------------------------------------------------------- #
+dhhtype,dhhtype,,household,
+di1100,di1100,,household,Float64
+di1200,di1200,,household,Float64
+pens,di1510,,household,Float64
+di1600,di1600,,household,Float64
+di1610,di1610,,household,Float64
+di2000,di2000,,household,Float64
+expH,doinherit,,household,
+cons,docogood,,household,Float64
+wlth,dn3001,,household,Float64
+dnnla,dnnla,,household,
+home,da1110,,household,Float64
+otherre,da1120,,household,Float64
+vehicle,da1130,,household,Float64
+jewels,da1131,,household,Float64

@@ -8,14 +8,31 @@ filefinder(dir::String; year::Int, imputation::Int, kwargs...) = [
     joinpath(dir, "HFCS_$(year)", "d$(imputation).csv"),
 ]
 
-# Column selector: loads exact varkeys plus any column whose name starts with a
-# "prefix"-typed varkey (used for the positional range hb1201a:hb1301 in the R code).
+# Column selector: loads exact varkeys, prefix-matched varkeys, and stack stems.
+# - exact          : standard varkeys (type blank)
+# - prefix         : any column whose name starts with the varkey (type="prefix")
+# - stack          : columns {varkey}{digits} with no separator (type="stack")
+# - stack_lettered : columns {varkey}{digits}{letter} — digit = transfer index,
+#                    letter = sub-item that becomes a separate output column (type="stack_lettered")
 function get_select_fn(vars)
-    explicit_keys = Set(vars[coalesce.(vars.type, "") .!= "prefix", :varkey])
-    prefix_keys   = collect(vars[coalesce.(vars.type, "") .== "prefix", :varkey])
+    type_col            = "type" in names(vars) ? coalesce.(string.(vars.type), "") : fill("", nrow(vars))
+    explicit_keys       = Set(vars[map(t -> t ∉ ("prefix", "stack", "stack_lettered"), type_col), :varkey])
+    prefix_keys         = collect(vars.varkey[type_col .== "prefix"])
+    stack_keys          = collect(vars.varkey[type_col .== "stack"])
+    stack_lettered_keys = collect(vars.varkey[type_col .== "stack_lettered"])
     return (_, name) -> begin
         sname = String(name)
-        return sname in explicit_keys || any(startswith(sname, p) for p in prefix_keys)
+        sname in explicit_keys && return true
+        any(startswith(sname, p) for p in prefix_keys) && return true
+        # {stem}{digits}
+        any(startswith(sname, s) && !isempty(sname[length(s)+1:end]) &&
+            all(isdigit, sname[length(s)+1:end]) for s in stack_keys) && return true
+        # {stem}{digits}{single-letter}
+        any(startswith(sname, s) && !isempty(sname[length(s)+1:end]) &&
+            isletter(last(sname)) && !isempty(sname[length(s)+1:end-1]) &&
+            all(isdigit, sname[length(s)+1:end-1])
+            for s in stack_lettered_keys) && return true
+        return false
     end
 end
 
