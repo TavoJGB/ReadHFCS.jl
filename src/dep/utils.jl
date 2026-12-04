@@ -8,6 +8,11 @@ filefinder(dir::String; year::Int, imputation::Int, kwargs...) = [
     joinpath(dir, "HFCS_$(year)", "d$(imputation).csv"),
 ]
 
+# Person-level file (one row per individual per household).
+# Wrapped in a Vector so DataReader's load_fileset dispatch works correctly.
+p_filefinder(dir::String; year::Int, imputation::Int, kwargs...) =
+    [joinpath(dir, "HFCS_$(year)", "p$(imputation).csv")]
+
 # Column selector: loads exact varkeys, prefix-matched varkeys, and stack stems.
 # - exact          : standard varkeys (type blank)
 # - prefix         : any column whose name starts with the varkey (type="prefix")

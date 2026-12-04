@@ -65,7 +65,9 @@ so HFCS non-numeric codes such as "A" become `missing` rather than raising).
 When `process_incomes=true` and all required income columns are present in the
 `:household` DataFrame, `incL`, `incK`, and `incT` aggregates are added.
 """
-function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false)
+function postprocess(df::DataFrame, vars::DataFrame;
+                     process_incomes::Bool  = false,
+                     df_individual::Union{DataFrame, Nothing} = nothing)
 
     ids = [:year, :imputation, :hid, :country]
 
@@ -91,23 +93,31 @@ function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false
     df = copy(df)
     explicit_vars = other_vars[other_type .!= "prefix", :]
 
-    # Rename source → target, but if target already exists (e.g. :year added as
-    # an identifier by read_database), just drop the redundant source column.
-    existing_cols  = Set(propertynames(df))
-    rename_dict    = Dict{Symbol, Symbol}()
-    redundant_srcs = Symbol[]
-    for r in eachrow(explicit_vars)
-        r.varkey == r.varname && continue
-        src, tgt = Symbol(r.varkey), Symbol(r.varname)
-        if tgt ∈ existing_cols
-            src ∈ existing_cols && push!(redundant_srcs, src)
-        else
-            rename_dict[src] = tgt
-        end
-    end
-    rename!(df, rename_dict)
-    isempty(redundant_srcs) || select!(df, Not(redundant_srcs))
+    # Collect all proposed renames up front.  A target is a "true conflict" only
+    # when it already exists AND is not itself a source that will be renamed away
+    # (which would free it up).  Example: `id → hid` AND `ra0010 → id` — not a
+    # conflict because :id will be freed before :ra0010 takes its name.
+    proposed_renames = Dict(Symbol(r.varkey) => Symbol(r.varname)
+                            for r in eachrow(explicit_vars) if r.varkey != r.varname)
 
+    function _apply_renames!(target_df)
+        existing  = Set(propertynames(target_df))
+        rdict     = Dict{Symbol, Symbol}()
+        to_drop   = Symbol[]
+        for (src, tgt) in proposed_renames
+            src ∈ existing || continue
+            if tgt ∈ existing && !haskey(proposed_renames, tgt)
+                push!(to_drop, src)
+            else
+                rdict[src] = tgt
+            end
+        end
+        rename!(target_df, rdict)
+        isempty(to_drop) || select!(target_df, Not(to_drop))
+        return rdict, to_drop
+    end
+
+    rename_dict, redundant_srcs = _apply_renames!(df)
     _parse_columns!(df, explicit_vars)
 
     # Determine output names of essential HFCS columns (may have been user-renamed).
@@ -134,6 +144,8 @@ function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false
     result = Dict{String, DataFrame}()
 
     for lvl in unique(other_vars.level)
+        # Individual level is handled separately from person-file data (see below)
+        (lvl == "individual" && !isnothing(df_individual)) && continue
         lvl_rows  = other_vars[other_vars.level .== lvl, :]
         lvl_type  = other_type[other_vars.level .== lvl]
         lvl_expl  = lvl_rows[lvl_type .!= "prefix", :]
@@ -145,7 +157,32 @@ function postprocess(df::DataFrame, vars::DataFrame; process_incomes::Bool=false
         result[lvl] = select(df, keep)
     end
 
-    # ── Build transfer DataFrame — digit-suffix stack ─────────────────────────
+    # ── Build individual DataFrame from person-level data (p files) ───────────
+    if !isnothing(df_individual)
+        df_ind   = copy(df_individual)
+        ind_rows = other_vars[other_vars.level .== "individual", :]
+        ind_type = other_type[other_vars.level .== "individual"]
+        ind_expl = ind_rows[ind_type .!= "prefix", :]
+
+        # Apply renames using the same proposed_renames dict, but only for
+        # columns that actually exist in the person DataFrame.
+        _apply_renames!(df_ind)
+        _parse_columns!(df_ind, ind_expl)
+
+        # Enrich with household-level columns (country, hhid, hhwg, …) that are
+        # not already in the person DataFrame.  Only request columns df_ind lacks.
+        base_join    = filter(c -> c in names(df_ind), string.([:year, :imputation, :hid]))
+        new_cols     = filter(c -> c in names(df) && c ∉ names(df_ind), string.(ids_full))
+        hh_extra     = unique(select(df, [base_join; new_cols]))
+        isempty(base_join) || isempty(new_cols) ||
+            (df_ind = leftjoin(df_ind, hh_extra; on=base_join))
+
+        keep_ind = unique([string.(ids_full); string.(ind_expl.varname)])
+        keep_ind = filter(col -> col in names(df_ind), keep_ind)
+        result["individual"] = select(df_ind, keep_ind)
+    end
+
+
     if nrow(stack_vars) > 0
         df_tr = select(df, string.(ids_full))
 
@@ -292,8 +329,10 @@ function read_hfcs(
     _wrap(v) = v isa AbstractVector ? v : [v]
     normalized = Tuple(p.first => _wrap(p.second) for p in identifier_ranges)
 
-    # Load all year/imputation combinations into one flat DataFrame.
-    # Postprocessing (splitting into levels) is deferred to after the full load.
+    vars = CSV.read(joinpath(varlists_dir, varlist_filename), DataFrame; comment="#")
+
+    # ── Household-level data (h, hn, d files) ────────────────────────────────
+    @info "Reading household-level data."
     df = read_database(
         datadir, normalized, get_household_id_var;
         varlists_dir, varlist_filename,
@@ -301,6 +340,20 @@ function read_hfcs(
         kwargs...
     )
 
-    vars = CSV.read(joinpath(varlists_dir, varlist_filename), DataFrame; comment="#")
-    return postprocess(df, vars; process_incomes)
+    # ── Individual-level data (p files) — only when requested in the var list ─
+    has_ind = "level" in names(vars) &&
+              any(coalesce.(string.(vars.level), "household") .== "individual")
+    df_ind  = if has_ind
+        @info "Reading individual-level data."
+        read_database(
+            datadir, normalized, get_household_id_var;
+            varlists_dir, varlist_filename,
+            filefinder=p_filefinder, do_rename=false, get_select_fn,
+            kwargs...
+        )
+    else
+        nothing
+    end
+
+    return postprocess(df, vars; process_incomes, df_individual=df_ind)
 end

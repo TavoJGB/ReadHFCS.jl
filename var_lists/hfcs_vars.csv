@@ -11,6 +11,15 @@ hid_past,sa0110,,household,
 hhwg,hw0010,,household,Float64
 
 # ---------------------------------------------------------------------------- #
+# Individual level variables
+# ---------------------------------------------------------------------------- #
+
+iid,ra0010,,individual,
+past_id,ra0020,,individual,
+gender,ra0200,,individual,
+age,ra0300,,individual,
+
+# ---------------------------------------------------------------------------- #
 # Main dwelling — basic (hb section, h file)
 # ---------------------------------------------------------------------------- #
 hb0600,hb0600,,household,
@@ -95,16 +104,17 @@ hnh0700,hnh0700,,household,
 hnh0800,hnh0800,,household,
 
 # ---------------------------------------------------------------------------- #
-# Derived variables (d file) — household head characteristics → individual level
+# Derived variables (d file) — household head characteristics
 # ---------------------------------------------------------------------------- #
-dhidh1,dhidh1,,individual,
-edad,dhageh1,,individual,
-edad5,dhageh1b,,individual,
-dheduh1,dheduh1,,individual,
+
+href_age,dhageh1,,household,
+href_id,dhidh1,,household,
+href_educ,dheduh1,,household,
 
 # ---------------------------------------------------------------------------- #
 # Derived variables (d file) — household level
 # ---------------------------------------------------------------------------- #
+
 dhhtype,dhhtype,,household,
 di1100,di1100,,household,Float64
 di1200,di1200,,household,Float64
